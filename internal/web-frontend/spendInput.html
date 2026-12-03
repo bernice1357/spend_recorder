@@ -88,6 +88,10 @@
     .cal-day:active { background: #eee; }
     .cal-day.today { box-shadow: inset 0 0 0 1px #2e9e5b; color: #2e9e5b; font-weight: 700; }
     .cal-day.selected { background: #2e9e5b; color: #fff; font-weight: 700; }
+    .cal-day.empty { background: #fdecea; color: #d93025; }
+    .cal-day.empty.selected { background: #2e9e5b; color: #fff; }
+    .cal-legend { font-size: 0.75rem; color: #999; text-align: center; margin-top: 6px; min-height: 1em; }
+    .cal-legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #fdecea; box-shadow: inset 0 0 0 1px #d93025; vertical-align: -1px; margin-right: 4px; }
     .cal-foot { display: flex; justify-content: space-between; margin-top: 10px; }
     .cal-foot button { border: none; background: none; font-size: 0.9rem; padding: 8px 12px; cursor: pointer; }
     .cal-foot .cal-today { color: #2e9e5b; font-weight: 700; }
@@ -454,6 +458,7 @@
         <button class="cal-nav" type="button" onclick="shiftCalendarMonth(1)" aria-label="下個月">▶</button>
       </div>
       <div class="cal-grid" id="cal-grid"></div>
+      <div class="cal-legend" id="cal-legend"></div>
       <div class="cal-foot">
         <button class="cal-today" type="button" onclick="closeCalendar(); goToday()">今天</button>
         <button class="cal-close" type="button" onclick="closeCalendar()">關閉</button>
@@ -503,6 +508,9 @@
     let recentCategoryStorageKey = null;
     let currentDate = new Date();
     let calendarMonth = new Date();
+    let calendarRecordDays = null; // 目前月曆月份中有紀錄的日期（Set），尚未載入時為 null
+    let calendarLoadVersion = 0;
+    let calendarLoadFailed = false;
     let records = [];
     let loadVersion = 0;
 
@@ -895,8 +903,28 @@
     // ---- 月曆 ----
     function openCalendar() {
       calendarMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-      renderCalendar();
+      loadCalendarMonth();
       document.getElementById('calendar-overlay').classList.add('show');
+    }
+
+    // 每次開啟或切換月份都重新查詢，確保剛新增／刪除的紀錄會反映在月曆上。
+    async function loadCalendarMonth() {
+      const version = ++calendarLoadVersion;
+      calendarRecordDays = null;
+      calendarLoadFailed = false;
+      renderCalendar();
+      const month = formatDate(calendarMonth).slice(0, 7);
+      try {
+        const data = await requestJSON(`/api/records?month=${month}`, {},
+          data => Array.isArray(data) && data.every(isRecord));
+        if (version !== calendarLoadVersion) return;
+        calendarRecordDays = new Set(data.map(r => r.date));
+      } catch (error) {
+        if (version !== calendarLoadVersion) return;
+        logError('載入月曆紀錄失敗', error);
+        calendarLoadFailed = true;
+      }
+      renderCalendar();
     }
 
     function closeCalendar() {
@@ -905,7 +933,7 @@
 
     function shiftCalendarMonth(offset) {
       calendarMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + offset, 1);
-      renderCalendar();
+      loadCalendarMonth();
     }
 
     function pickCalendarDay(value) {
@@ -926,11 +954,17 @@
       const days = new Date(y, m + 1, 0).getDate();
       for (let d = 1; d <= days; d++) {
         const value = formatDate(new Date(y, m, d));
-        const cls = ['cal-day', value === today ? 'today' : '', value === selected ? 'selected' : '']
-          .filter(Boolean).join(' ');
-        cells.push(`<button type="button" class="${cls}" onclick="pickCalendarDay('${value}')">${d}</button>`);
+        // 只標記今天以前（含今天）整天都沒有紀錄的日子，未來日期不標。
+        const isEmpty = calendarRecordDays !== null && value <= today && !calendarRecordDays.has(value);
+        const cls = ['cal-day', value === today ? 'today' : '', value === selected ? 'selected' : '',
+          isEmpty ? 'empty' : ''].filter(Boolean).join(' ');
+        const label = isEmpty ? ` aria-label="${m + 1} 月 ${d} 日，沒有紀錄"` : '';
+        cells.push(`<button type="button" class="${cls}"${label} onclick="pickCalendarDay('${value}')">${d}</button>`);
       }
       document.getElementById('cal-grid').innerHTML = cells.join('');
+      document.getElementById('cal-legend').innerHTML = calendarRecordDays === null
+        ? (calendarLoadFailed ? '無法載入紀錄，暫時不顯示空白日' : '載入中…')
+        : '<span class="dot"></span>紅色：當天沒有任何紀錄';
     }
 
     // ---- helpers ----
