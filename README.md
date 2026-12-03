@@ -7,15 +7,33 @@
 
 | 功能 | 行為 |
 | --- | --- |
-| 網頁記帳 | 依日期新增、查詢、編輯與刪除紀錄，可填金額、備註與 tag。 |
+| 網頁記帳 | 依日期新增、查詢、編輯與刪除紀錄，可填金額、備註與 tag；上方「尼／拿」分頁決定這筆算誰的。月曆以淡紅色標出目前分頁的人整天沒有紀錄的日子。 |
 | 分類 | 可新增分類，名稱與圖示皆必填；圖示由使用者輸入或貼上 emoji。 |
 | 最近使用分類 | 成功新增或更新後，該分類移到最上方，其餘已使用分類保留最近使用順序；同一瀏覽器依帳號保存。 |
-| 每月統計 | 切換月份與支出／收入／結餘，提供環形圓餅圖、長條圖、分類占比及金額排序明細。 |
+| 每月統計 | 切換月份、支出／收入／結餘與「全部／尼／拿」，提供環形圓餅圖、長條圖、分類占比、誰付的及金額排序明細，並顯示「給阿拿的錢」累計結算。 |
 | LINE 記帳問答 | 白名單使用者可詢問共用帳本，由 Gemini 解讀條件並根據程式查詢結果回答。 |
 | 每日提醒 | 台灣時間每天 20:00 檢查共用帳本，缺少早餐、午餐或晚餐任一類紀錄時，私訊白名單使用者。 |
 
 金額初始為 `0`，點入欄位時清除預設 `0`，空白離開則恢復 `0`；儲存成功後也重設為 `0`。
-分類選取時，四邊框線與底色會變色。tag 表示這筆由誰出錢，提供「尼」、「拿」（該人代墊）與房屋圖示（家裡出錢），單選，再次點選可取消；未選表示記帳者自己出錢。舊資料的多個 tag 以逗號分隔存於同一欄位（例如 `尼,午餐`），編輯時帶入原 tag。三餐改用「早餐」、「午餐」、「晚餐」分類記錄；舊紀錄上的三餐 tag 仍會顯示並保留。
+分類選取時，四邊框線與底色會變色。
+
+### 記帳規則：算誰的與誰付的
+
+帳本由「尼」與「拿」兩人共用，每筆紀錄分開記三件事：
+
+| 欄位 | 意思 | 用途 |
+| --- | --- | --- |
+| 記帳者（`line_user_id`） | 誰按下儲存 | 只用於標示「誰記的」，不用於統計。 |
+| 算誰的（`owner`） | 這筆是誰的支出／收入 | 統計依此拆分。 |
+| tag | 誰幫忙出錢 | 計算「給阿拿的錢」。 |
+
+- 記帳頁上方的分頁就是「算誰的」：這筆是誰的，就切到誰的分頁。預設為登入者自己的分頁。
+- tag「拿」＝拿幫尼付、tag「尼」＝尼幫拿付，只在幫對方出錢時使用，所以每個分頁只顯示「對方」與房屋圖示；房屋圖示表示家裡出錢，不算誰幫誰付。tag 單選，再次點選可取消；未選表示該分頁的人自己付。
+- 編輯時切換分頁，即把紀錄移到另一個人；原本「對方幫忙付」的 tag 會改為自己付。
+- 「給阿拿的錢」分類（`for-anna`）是尼還錢給拿，不論 tag 都只算還款，不算任何人的支出。
+- **給阿拿的錢＝所有 tag 拿 − 所有 tag 尼 − 所有「給阿拿的錢」**，從第一筆累計；收入不列入。
+
+舊資料的多個 tag 以逗號分隔存於同一欄位（例如 `尼,午餐`），編輯時帶入原 tag。三餐改用「早餐」、「午餐」、「晚餐」分類記錄；舊紀錄上的三餐 tag 仍會顯示並保留。
 點選一筆紀錄即進入修改狀態，可更新、取消或刪除。點日期可開啟月曆跳到指定日期。
 
 ## 目錄結構
@@ -33,9 +51,12 @@ cash_carole_record/
 ├── migrations/
 │   ├── 001_records_category_foreign_key.sql
 │   ├── 002_records_line_user_id.sql
-│   └── 003_whitelist_display_name.sql
+│   ├── 003_whitelist_display_name.sql
+│   └── 004_record_owner_and_person.sql
 ├── scripts/
-│   └── sql/backfill-display-name/  # 可選的一次性 SQL：補填記帳者名稱
+│   └── sql/
+│       ├── backfill-display-name/  # 可選的一次性 SQL：補填記帳者名稱
+│       └── set-person/             # migration 004 後必跑：指定 userId 是尼或拿
 ├── data/
 │   ├── records.db                  # SQLite 資料庫
 │   └── backups/                    # 資料庫備份
@@ -193,20 +214,46 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 
 | 資料表 | 用途 |
 | --- | --- |
-| `records` | 記帳內容與原始記帳者 `line_user_id`。 |
+| `records` | 記帳內容、原始記帳者 `line_user_id` 與算誰的 `owner`（尼／拿）。 |
 | `spendCategories` | 分類 ID、名稱及圖示。 |
-| `lineUserWhitelist` | 可使用服務的 LINE userId 與加入時間。 |
+| `lineUserWhitelist` | 可使用服務的 LINE userId、顯示名稱、`person`（尼／拿）與加入時間。 |
 
 新增記帳時，前端將登入後保存的 `lineUserId` 傳入 API，後端要求非空並檢查白名單，
-儲存為 `records.line_user_id`。編輯只修改記帳內容，保留原作者。
+儲存為 `records.line_user_id`。`owner` 未提供時使用記帳者的 `person`；`owner` 只接受尼或拿，
+且 tag 不能是 `owner` 本人（例如算拿的紀錄不能有 tag 拿），否則回傳 400。
+編輯可修改 `owner`，保留原作者；未帶 `owner` 時保留原值。
 目前白名單檢查依前端傳送的 ID 進行，不等於驗證 LINE 登入憑證。
-查詢、統計、Gemini 問答與每日三餐檢查仍使用共用帳本，不依作者分開。
-`income` 分類視為收入，其餘分類視為支出。
+每日三餐檢查仍使用共用帳本，不依人分開。
+`income` 分類視為收入，「給阿拿的錢」（`for-anna`）視為還款，其餘分類視為支出。
 記帳頁每筆紀錄會標示記帳者，名稱來自 `lineUserWhitelist.display_name`，於使用者從 LINE 登入時自動更新。
 
 `records.category_id` 參照 `spendCategories.id`，使用 `ON UPDATE CASCADE ON DELETE RESTRICT`：
 分類 ID 更新會同步更新記帳，仍被使用的分類不能刪除。分類欄位有 `idx_records_category_id` 索引。
 `InitDB()` 透過 DSN 的 `_pragma=foreign_keys(1)` 為每個新 SQLite 連線啟用外鍵檢查。
+
+### 升級檢查清單（既有正式機）
+
+升級前先確認資料庫已經跑到哪一版，再依序做下面還沒做的步驟。服務啟動時不會自動執行任何 SQL。
+
+```text
+sqlite3 data/records.db "PRAGMA table_info(records);"
+sqlite3 data/records.db "PRAGMA table_info(lineUserWhitelist);"
+```
+
+| 結果中有 | 代表已執行 |
+| --- | --- |
+| `records` 有 `line_user_id` | `002` |
+| `lineUserWhitelist` 有 `display_name` | `003` |
+| `records` 有 `owner`、`lineUserWhitelist` 有 `person` | `004` |
+
+1. 停止服務，備份 `data/records.db`。
+2. 依上表執行尚未執行的 `001`～`003`（說明見下方「既有資料庫遷移」）。
+3. （可選）補填記帳者名稱：`scripts/sql/backfill-display-name/`（見下方）。不執行時，使用者從 LINE 開啟頁面一次也會自動補上。
+4. 執行 `migrations/004_record_owner_and_person.sql`。
+5. 執行「指定尼／拿」：在伺服器上替換 `scripts/sql/set-person/set_person.sql` 的 userId 後執行，完成後以 `git checkout` 還原該檔（見下方）。
+6. 啟動新版服務，確認日誌沒有「未指定算誰的」或「尚未執行 migration 004」的提示。
+
+第 4、5 步必須在啟動新版前完成，否則記帳與統計會因缺少欄位而失敗。
 
 ### 既有資料庫遷移
 
@@ -218,11 +265,26 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 | `001_records_category_foreign_key.sql` | 尚未有分類外鍵時，重建記帳表、保留原始 ID 與遞增序號，加入分類外鍵與索引。 |
 | `002_records_line_user_id.sql` | 尚未有 `line_user_id` 時新增欄位，並將既有紀錄作者填為此帳本擁有者先前指定的 ID；此值已寫在 SQL 內。 |
 | `003_whitelist_display_name.sql` | 尚未有 `lineUserWhitelist.display_name` 時新增欄位，用於標示記帳者。新版程式需要此欄位，部署前必須先執行。 |
+| `004_record_owner_and_person.sql` | 新增 `lineUserWhitelist.person` 與 `records.owner`，並依 tag 補舊紀錄的 `owner`（tag 拿 → 尼、tag 尼 → 拿）。新版程式需要這兩個欄位，部署前必須先執行，之後接著執行下方「指定尼／拿」。 |
 
 兩份都需要時，先執行 `001` 再執行 `002`。不要重複執行；`001` 的舊版重建結構不包含作者欄位，
 不可在已新增作者欄位後直接套用。使用其他帳本時，先確認 `002` 的作者值符合資料歸屬。
 執行前檢查孤立分類紀錄、額外欄位、索引、trigger、view 與其他表參照；遇錯應停止並回滾，
 提交前核對資料與結構。更完整的檔案職責見 [專案工作文件](docs/README.md)。
+
+### 指定尼／拿（migration 004 後必跑）
+
+`scripts/sql/set-person/set_person.sql` 指定白名單上每個 userId 是尼還是拿，並把其餘沒有 `owner` 的紀錄
+（沒有 tag 或房屋圖示）補為記帳者本人。userId 可在 LINE Developers 該 provider 的頻道
+「Basic settings → Your user ID」查到；同一個 LINE 帳號在不同 provider 的 userId 不同。
+
+1. 備份資料庫，執行 `sqlite3 data/records.db ".read migrations/004_record_owner_and_person.sql"`。
+2. 在伺服器上將 `set_person.sql` 的 `尼_ID`／`拿_ID` 換成實際 userId，
+   執行 `sqlite3 data/records.db ".read scripts/sql/set-person/set_person.sql"`；
+   結果中兩列都要有 `person`，`owner` 不應有空白。
+3. 以 `git checkout -- scripts/sql/set-person/set_person.sql` 還原，不要提交含實際 userId 的檔案。
+
+服務啟動時若仍有未指定 `owner` 的紀錄，日誌會提示執行此 SQL；記帳頁會在兩個分頁都顯示這些紀錄並標示「未指定算誰的」。
 
 ### 補填記帳者名稱（可選）
 
@@ -240,9 +302,13 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 
 ## 每月統計
 
-從首頁進入 `/statistics.html`，選擇月份及「支出／收入／結餘」，可切換環形圓餅圖與長條圖。
+從首頁進入 `/statistics.html`，選擇月份、「支出／收入／結餘」及「全部／尼／拿」，可切換環形圓餅圖與長條圖。
 頁面透過 `/api/records?month=YYYY-MM` 讀取當月紀錄，以分為單位加總，列出分類占比及金額明細，
-明細可依金額升冪或降冪排序。
+明細可依金額升冪或降冪排序。選尼或拿時只計算 `owner` 為該人的紀錄，支出模式另列「自己付／對方幫忙付／家裡付」。
+「給阿拿的錢」分類不計入收支。
+
+頁面上方的「給阿拿的錢」區塊透過 `/api/settlement?month=YYYY-MM` 取得從第一筆累計到該月月底的結算，
+並列出當月 tag 拿、tag 尼與還款金額；結算載入失敗不影響其他統計。
 
 結餘總額為收入減去支出，圖表比較收入與支出，占比以收支合計計算。
 若分類合計含負數，改以長條圖呈現絕對值長度，並標示實際正負金額。
@@ -266,6 +332,7 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 白名單使用者可在 LINE 詢問：
 
 - 這個月總共花了多少錢？
+- 我這個月花了多少？尼和拿這個月各花多少？
 - 這個月餐費比上個月多多少？
 - 上個月支出最多的是哪個分類？
 - 列出本月金額最大的三筆支出。
@@ -275,6 +342,8 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 Gemini 將問題轉為結構化查詢條件，程式驗證條件並使用參數化唯讀 SQL 查詢，
 再由 Gemini 根據結果整理回答。模型不能產生或執行 SQL。
 帳本查詢使用 `records` 與 `spendCategories`，不提供模型查詢白名單。
+程式依提問者的白名單 `person` 告訴模型「我」是尼還是拿；查詢條件可用 `owner` 篩選或依 `owner` 分組。
+支出不含「給阿拿的錢」。
 
 相對日期使用台灣時間，日期起訖均包含當日，金額以小數點後兩位計算。
 一次最多四組條件，每組統計涵蓋完整範圍，分組最多 100 組、明細最多 50 筆，
@@ -296,8 +365,10 @@ Gemini 將問題轉為結構化查詢條件，程式驗證條件並使用參數�
 | GET | `/errorLogging.js` | 前端共用 API 與錯誤上報工具。 |
 | POST | `/webhook` | LINE webhook，檢查簽章與來源使用者白名單。 |
 | GET | `/api/records` | 查詢紀錄；支援 `date=YYYY-MM-DD` 或 `month=YYYY-MM`，同時提供時優先使用 `date`。 |
-| POST | `/api/records` | 新增紀錄；必須提供白名單內的 `lineUserId`。 |
-| PUT | `/api/records/:id` | 修改紀錄，保留原作者。 |
+| POST | `/api/records` | 新增紀錄；必須提供白名單內的 `lineUserId`，`owner` 未提供時為記帳者本人。 |
+| PUT | `/api/records/:id` | 修改紀錄（含 `owner`），保留原作者。 |
+| GET | `/api/me` | 依 `lineUserId` 回傳登入者的 `person`（尼／拿）與顯示名稱。 |
+| GET | `/api/settlement` | 依 `month=YYYY-MM` 回傳累計到月底的「給阿拿的錢」與當月明細（cents）。 |
 | DELETE | `/api/records/:id` | 刪除紀錄。 |
 | GET | `/api/spend-categories` | 查詢分類。 |
 | POST | `/api/spend-categories` | 新增分類。 |
