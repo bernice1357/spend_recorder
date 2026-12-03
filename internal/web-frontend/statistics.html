@@ -138,6 +138,22 @@
     .legend-item { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; min-width: 0; }
     .swatch { width: 14px; height: 14px; flex-shrink: 0; border-radius: 2px; }
     .legend-name { overflow-wrap: anywhere; }
+    .person-row { display: flex; gap: 8px; margin-top: 16px; }
+    .person-row button {
+      flex: 1;
+      background: #fff;
+      border: 1px solid #181818;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-weight: 700;
+    }
+    .person-row button[aria-pressed="true"] { background: #ffd052; }
+    .settle { padding: 16px; }
+    .settle h2 { margin-bottom: 8px; }
+    .settle-main { font-size: 1.3rem; font-weight: 700; margin: 4px 0 10px; }
+    .settle-line { display: flex; justify-content: space-between; gap: 12px; font-size: 0.88rem; color: #555; padding: 4px 0; }
+    .payer { padding: 16px; }
+    .payer h2 { margin-bottom: 8px; }
     .percentage { margin-left: auto; white-space: nowrap; font-weight: 700; }
     .detail-heading { display: flex; align-items: center; justify-content: space-between; padding: 16px; }
     h2 { font-size: 1rem; margin: 0; }
@@ -179,7 +195,12 @@
       <input type="month" id="month" aria-label="統計月份" min="0001-01" max="9998-12" required />
       <button type="button" id="next-month" aria-label="下個月">下一月</button>
     </div>
-    <p class="income-rule">什麼算收入：只有「收入」分類算收入，其餘分類都算支出。</p>
+    <div class="person-row" role="group" aria-label="看誰的統計">
+      <button type="button" data-person="" aria-pressed="true">全部</button>
+      <button type="button" data-person="尼" aria-pressed="false">尼</button>
+      <button type="button" data-person="拿" aria-pressed="false">拿</button>
+    </div>
+    <p class="income-rule">什麼算收入：只有「收入」分類算收入；「給阿拿的錢」是尼還拿的錢，不算支出，只計入下方結算；其餘分類都算支出。選尼或拿時，依每筆「算誰的」統計，與誰記帳無關。</p>
     <p class="currency">金額單位：TWD</p>
     <div class="chart-toolbar" role="group" aria-label="圖表類型">
       <button type="button" data-chart="pie" aria-pressed="true">圓餅圖</button>
@@ -188,10 +209,18 @@
     <p class="message" id="status" role="status">載入中…</p>
     <button class="retry" type="button" id="retry" hidden>重新載入</button>
     <section id="results" hidden aria-label="統計結果">
+      <section class="card settle" aria-labelledby="settle-title">
+        <h2 id="settle-title">給阿拿的錢</h2>
+        <div id="settlement"><p class="note">載入中…</p></div>
+      </section>
       <div class="total"><span id="total-label"></span><strong id="total-amount"></strong></div>
       <div class="chart" id="chart" role="img"></div>
       <p class="note" id="chart-note" hidden></p>
       <div class="card legend" id="legend" aria-label="圖表圖例"></div>
+      <section class="card payer" id="payer" aria-labelledby="payer-title" hidden>
+        <h2 id="payer-title">誰付的</h2>
+        <div id="payer-lines"></div>
+      </section>
       <section class="card" aria-labelledby="details-title">
         <div class="detail-heading">
           <h2 id="details-title">分類明細</h2>
@@ -213,7 +242,13 @@
     }).formatToParts(new Date());
     monthInput.value = parts.find(part => part.type === 'year').value + '-'
       + parts.find(part => part.type === 'month').value;
+    const REPAYMENT_CATEGORY_ID = 'for-anna';
+    const HOME_TAG = '\u{1F3E0}';
+    const otherPerson = person => person === '尼' ? '拿' : '尼';
     let mode = 'expense';
+    let person = '';   // '' 代表全部，否則為尼或拿（依每筆的 owner）
+    let settlement = null;
+    let settlementFailed = false;
     let chartType = 'pie';
     let monthlyRecords = [];
     let descending = true;
@@ -251,6 +286,7 @@
         return;
       }
       status.textContent = '載入中…';
+      loadSettlement(version);
       try {
         const data = await requestJSON('/api/records?month=' + encodeURIComponent(monthInput.value), {},
           value => Array.isArray(value) && value.every(isRecord));
@@ -269,6 +305,70 @@
       }
     }
 
+    // 結算獨立載入，失敗時只影響結算區塊。
+    async function loadSettlement(version) {
+      settlement = null;
+      settlementFailed = false;
+      renderSettlement();
+      try {
+        const data = await requestJSON('/api/settlement?month=' + encodeURIComponent(monthInput.value), {},
+          value => value !== null && typeof value === 'object' && Number.isFinite(value.balanceCents));
+        if (version !== requestVersion) return;
+        settlement = data;
+      } catch (error) {
+        if (version !== requestVersion) return;
+        logError('載入結算失敗', error);
+        settlementFailed = true;
+      }
+      renderSettlement();
+    }
+
+    function renderSettlement() {
+      const box = document.getElementById('settlement');
+      box.replaceChildren();
+      if (!settlement) {
+        box.append(element('p', 'note', settlementFailed ? '結算載入失敗，請重新整理' : '載入中…'));
+        return;
+      }
+      const balance = settlement.balanceCents;
+      const main = balance > 0 ? '尼還要給拿 ' + money(balance)
+        : balance < 0 ? '拿還要給尼 ' + money(-balance) : '目前已結清';
+      box.append(element('p', 'note', '截至 ' + monthInput.value.replace('-', ' 年 ') + ' 月底累計'),
+        element('p', 'settle-main', main));
+      const line = (label, cents) => {
+        const row = element('div', 'settle-line');
+        row.append(element('span', '', label), element('strong', '', money(cents)));
+        return row;
+      };
+      box.append(
+        line('本月 拿幫尼付（tag 拿）', settlement.monthPaidByNaCents),
+        line('本月 尼幫拿付（tag 尼）', settlement.monthPaidByNiCents),
+        line('本月 還款（給阿拿的錢）', settlement.monthRepaidCents));
+    }
+
+    function payerOf(record, owner) {
+      const tags = String(record.tag || '').split(',').map(t => t.trim());
+      if (tags.includes(HOME_TAG)) return 'home';
+      if (tags.includes(otherPerson(owner))) return 'other';
+      return 'self';
+    }
+
+    function renderPayer(records) {
+      const box = document.getElementById('payer');
+      box.hidden = !person || mode !== 'expense';
+      if (box.hidden) return;
+      const sums = { self: 0, other: 0, home: 0 };
+      records.forEach(record => { sums[payerOf(record, person)] += Math.round(record.amount * 100); });
+      const lines = document.getElementById('payer-lines');
+      lines.replaceChildren();
+      [['self', person + ' 自己付'], ['other', otherPerson(person) + ' 幫忙付'], ['home', '家裡付']]
+        .forEach(([key, label]) => {
+          const row = element('div', 'settle-line');
+          row.append(element('span', '', label), element('strong', '', money(sums[key])));
+          lines.append(row);
+        });
+    }
+
     function render() {
       if (!loaded) return;
       const groups = new Map();
@@ -277,6 +377,9 @@
       const incomeRecords = [];
       const expenseRecords = [];
       monthlyRecords.forEach(record => {
+        // 還款不算收支；選了人就只看算那個人的紀錄。
+        if (record.categoryId === REPAYMENT_CATEGORY_ID) return;
+        if (person && record.owner !== person) return;
         const cents = Math.round(record.amount * 100);
         const isIncome = record.categoryId === 'income';
         if (isIncome) { income += cents; incomeRecords.push(record); }
@@ -299,11 +402,13 @@
       rows.sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, 'zh-TW'));
       rows = rows.map((row, index) => ({ ...row, color: colors[index % colors.length] }));
       const total = mode === 'balance' ? income - expense : mode === 'income' ? income : expense;
-      const label = { expense: '支出總額', income: '收入總額', balance: '本月結餘' }[mode];
+      const label = (person ? person + ' ' : '')
+        + { expense: '支出總額', income: '收入總額', balance: '本月結餘' }[mode];
       document.getElementById('total-label').textContent = label;
       document.getElementById('total-amount').textContent = money(total);
       document.getElementById('details-title').textContent = mode === 'balance' ? '收支明細' : '分類明細';
       renderChart(rows, total, label);
+      renderPayer(expenseRecords);
       renderDetails(rows);
     }
 
@@ -402,7 +507,8 @@
         const row = element('div', 'record-row');
         const desc = element('span', 'record-desc', record.note || record.categoryName || '（無備註）');
         const tags = String(record.tag || '').split(',').filter(Boolean).join('、');
-        const meta = [record.categoryName, record.recorderName ? record.recorderName + ' 記' : '', tags]
+        const meta = [record.categoryName, record.owner ? '算' + record.owner + '的' : '',
+          record.recorderName ? record.recorderName + ' 記' : '', tags]
           .filter(Boolean).join(' · ');
         if (meta) desc.append(element('small', '', meta));
         row.append(element('span', 'record-date', record.date.slice(5).replace('-', '/')), desc,
@@ -422,6 +528,16 @@
         document.querySelectorAll('[data-mode]').forEach(tab => {
           tab.setAttribute('aria-pressed', String(tab === button));
         });
+        render();
+      });
+    });
+    document.querySelectorAll('[data-person]').forEach(button => {
+      button.addEventListener('click', () => {
+        person = button.dataset.person;
+        document.querySelectorAll('[data-person]').forEach(tab => {
+          tab.setAttribute('aria-pressed', String(tab === button));
+        });
+        expanded.clear();
         render();
       });
     });

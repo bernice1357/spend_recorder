@@ -376,3 +376,53 @@ func (h *Handler) Me(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"person": person, "displayName": displayName})
 }
+
+// GET /api/settlement?month=YYYY-MM
+// 給阿拿的錢＝所有 tag 拿 − 所有 tag 尼 − 所有「給阿拿的錢」還款，從第一筆累計到該月月底。
+// 還款分類不論 tag 都只算還款；收入不列入。金額以 cents 回傳，避免浮點誤差。
+func (h *Handler) Settlement(c *gin.Context) {
+	start, err := time.Parse("2006-01", c.Query("month"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid month, expected YYYY-MM"})
+		return
+	}
+	monthStart := start.Format("2006-01-02")
+	nextMonth := start.AddDate(0, 1, 0).Format("2006-01-02")
+
+	var balance, monthPaidByNa, monthPaidByNi, monthRepaid int64
+	err = h.db.QueryRow(`
+		WITH s AS (
+			SELECT date,
+				CAST(ROUND(amount * 100) AS INTEGER) AS cents,
+				category_id = ? AS repayment,
+				category_id <> ? AND category_id <> 'income'
+					AND instr(',' || tag || ',', ',' || ? || ',') > 0 AS paid_by_na,
+				category_id <> ? AND category_id <> 'income'
+					AND instr(',' || tag || ',', ',' || ? || ',') = 0
+					AND instr(',' || tag || ',', ',' || ? || ',') > 0 AS paid_by_ni
+			FROM records WHERE date < ?
+		)
+		SELECT
+			COALESCE(SUM(CASE WHEN paid_by_na THEN cents WHEN paid_by_ni OR repayment THEN -cents ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN paid_by_na AND date >= ? THEN cents ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN paid_by_ni AND date >= ? THEN cents ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN repayment AND date >= ? THEN cents ELSE 0 END), 0)
+		FROM s`,
+		RepaymentCategoryID,
+		RepaymentCategoryID, PersonNa,
+		RepaymentCategoryID, PersonNa, PersonNi,
+		nextMonth, monthStart, monthStart, monthStart,
+	).Scan(&balance, &monthPaidByNa, &monthPaidByNi, &monthRepaid)
+	if err != nil {
+		log.Printf("[record] 計算結算失敗: method=%s path=%s err=%v",
+			c.Request.Method, c.FullPath(), err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to calculate settlement"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"balanceCents":       balance,
+		"monthPaidByNaCents": monthPaidByNa,
+		"monthPaidByNiCents": monthPaidByNi,
+		"monthRepaidCents":   monthRepaid,
+	})
+}
