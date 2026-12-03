@@ -52,6 +52,7 @@ func InitDB(path string) (*sql.DB, error) {
 		date        TEXT    NOT NULL,
 		created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
 		line_user_id TEXT   NOT NULL DEFAULT '',
+		owner       TEXT    NOT NULL DEFAULT '',
 		FOREIGN KEY (category_id) REFERENCES spendCategories(id)
 			ON UPDATE CASCADE ON DELETE RESTRICT
 	);
@@ -63,6 +64,7 @@ func InitDB(path string) (*sql.DB, error) {
 	CREATE TABLE IF NOT EXISTS lineUserWhitelist (
 		user_id      TEXT PRIMARY KEY,
 		display_name TEXT NOT NULL DEFAULT '',
+		person       TEXT NOT NULL DEFAULT '',
 		created_at   DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 	CREATE INDEX IF NOT EXISTS idx_records_category_id ON records(category_id);`
@@ -128,6 +130,14 @@ func InitDB(path string) (*sql.DB, error) {
 			log.Printf("[record] 已補建三餐分類: category_id=%s", c.ID)
 			count++
 		}
+	}
+
+	// 欄位缺少或紀錄未指定算誰的時只提醒，不阻擋啟動；部署步驟見 README。
+	var ownerless int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM records WHERE owner = ''`).Scan(&ownerless); err != nil {
+		log.Printf("[record] 檢查紀錄歸屬失敗，可能尚未執行 migration 004: %v", err)
+	} else if ownerless > 0 {
+		log.Printf("[record] 有 %d 筆紀錄未指定算誰的，請執行 scripts/sql/set-person/set_person.sql", ownerless)
 	}
 
 	log.Printf("[record] SQLite 已就緒: path=%s categories=%d", absPath, count)

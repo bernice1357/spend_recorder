@@ -19,6 +19,25 @@
     [hidden] { display: none !important; }
 
     /* ===== 日期列 ===== */
+    /* ===== 尼／拿分頁 ===== */
+    .person-tabs {
+      display: flex;
+      flex-shrink: 0;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+    }
+    .person-tab {
+      flex: 1;
+      border: none;
+      background: none;
+      padding: 10px 0;
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: #888;
+      cursor: pointer;
+    }
+    .person-tab[aria-selected="true"] { color: #1b7f43; box-shadow: inset 0 -3px 0 #1b7f43; }
+
     .date-picker {
       display: flex;
       align-items: center;
@@ -167,6 +186,7 @@
     .r-amount { font-size: 1rem; font-weight: 700; white-space: nowrap; }
     .r-amount.expense { color: #d64535; }
     .r-amount.income { color: #2e9e5b; }
+    .r-amount.repay { color: #888; }
     .empty-hint {
       text-align: center;
       color: #bbb;
@@ -275,7 +295,7 @@
     .amount-input { text-align: right; font-size: 1.15rem; font-weight: 700; }
     .note-input { text-align: left; font-size: 0.95rem; font-weight: 400; }
 
-    .tag-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; flex-shrink: 0; }
+    .tag-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; flex-shrink: 0; }
     .tag-btn {
       border: 1px solid #ddd;
       background: #fff;
@@ -399,6 +419,9 @@
 </head>
 <body>
 
+  <!-- 尼／拿分頁：這筆算誰的，就切到誰 -->
+  <div class="person-tabs" id="person-tabs" role="tablist" aria-label="這筆算誰的"></div>
+
   <!-- 日期列 -->
   <div class="date-picker">
     <button class="dp-arrow" type="button" onclick="shiftDay(-1)" aria-label="前一天">◀</button>
@@ -439,7 +462,7 @@
         <label for="note-input">備註</label>
         <input class="note-input" id="note-input" placeholder="選填" />
       </div>
-      <div class="tag-row" id="tag-row" role="group" aria-label="標記（可複選）"></div>
+      <div class="tag-row" id="tag-row" role="group" aria-label="誰幫忙付（不選代表自己付）"></div>
       <button class="ok-btn" type="button" id="ok-btn" onclick="pressOK()">確認</button>
     </div>
   </div>
@@ -488,15 +511,22 @@
       if (e.touches.length > 1) e.preventDefault();
     }, { passive: false });
 
-    // 標記表示這筆由誰出錢，單選；與舊資料的其他標記一起依此順序存成逗號分隔字串（例如「尼,午餐」）。
+    // 標記表示誰幫忙出錢，單選；與舊資料的其他標記一起依此順序存成逗號分隔字串（例如「尼,午餐」）。
+    // 尼／拿只在幫對方出錢時使用，所以每個分頁只顯示「對方」與 🏠；不選代表該分頁的人自己付。
     // 三餐改用同名分類記錄；舊紀錄上的三餐標記仍會顯示並在編輯時保留。
     const TAGS = [
       { value: '尼', label: '尼' },
       { value: '拿', label: '拿' },
-      { value: '\u{1F3E0}', label: '\u{1F3E0}', aria: '房屋' },
+      { value: '\u{1F3E0}', label: '\u{1F3E0}', aria: '家裡付' },
     ];
 
+    const PERSONS = ['拿', '尼'];
+    const REPAYMENT_CATEGORY_ID = 'for-anna';
+    const otherPerson = person => person === '尼' ? '拿' : '尼';
+
     // ---- state ----
+    let myPerson = null;      // 登入者是尼還是拿，由 /api/me 取得
+    let currentPerson = null; // 目前分頁：列表、總額、月曆只看這個人，新紀錄也算這個人的
     let CATEGORIES = [];
     let selectedCat = null;
     let selectedTags = new Set();
@@ -528,11 +558,8 @@
     amountInput.addEventListener('blur', () => {
       if (!amountInput.value.trim()) amountInput.value = '0';
     });
-    document.getElementById('tag-row').innerHTML = TAGS.map(t => `
-      <button class="tag-btn" type="button" data-tag="${t.value}" aria-pressed="false"
-        ${t.aria ? `aria-label="${t.aria}"` : ''} onclick="toggleTag(this.dataset.tag)">${t.label}</button>
-    `).join('');
-    renderTags();
+    renderPersonTabs();
+    renderTagButtons();
     try {
       const userId = localStorage.getItem('lineUserId');
       if (userId) {
@@ -552,8 +579,63 @@
       logError('讀取最近使用分類失敗', error);
     }
     fetchCategories();
+    fetchMe();
     renderDatePicker();
     loadRecords();
+
+    // ---- 尼／拿分頁 ----
+    async function fetchMe() {
+      let lineUserId = null;
+      try { lineUserId = localStorage.getItem('lineUserId'); } catch {}
+      try {
+        const me = await requestJSON('/api/me?lineUserId=' + encodeURIComponent(lineUserId || ''), {},
+          data => data !== null && typeof data === 'object' && typeof data.person === 'string');
+        if (PERSONS.includes(me.person)) myPerson = me.person;
+      } catch (error) {
+        logError('查詢登入者失敗', error);
+      }
+      if (!myPerson) showToast('無法判斷你是尼還是拿，請手動選擇分頁');
+      if (!currentPerson) switchPerson(myPerson || PERSONS[0]);
+    }
+
+    function renderPersonTabs() {
+      const order = myPerson ? [myPerson, otherPerson(myPerson)] : PERSONS;
+      document.getElementById('person-tabs').innerHTML = order.map(p => `
+        <button class="person-tab" type="button" role="tab" aria-selected="${p === currentPerson}"
+          data-person="${p}" onclick="switchPerson(this.dataset.person)">${p}${p === myPerson ? '（我）' : ''}</button>
+      `).join('');
+    }
+
+    // 切換分頁；編輯中切換代表把這筆移到另一個人，原本「對方幫忙付」的標記改由自己付，故移除。
+    function switchPerson(person) {
+      if (!PERSONS.includes(person) || saving || deleting) return;
+      currentPerson = person;
+      selectedTags.delete(person);
+      renderPersonTabs();
+      renderTagButtons();
+      renderRecords();
+    }
+
+    function renderTagButtons() {
+      const visible = currentPerson
+        ? TAGS.filter(t => t.value !== currentPerson)
+        : [];
+      document.getElementById('tag-row').innerHTML = visible.map(t => `
+        <button class="tag-btn" type="button" data-tag="${t.value}" aria-pressed="false"
+          aria-label="${t.aria || t.label + '幫忙付'}" onclick="toggleTag(this.dataset.tag)">${t.label}</button>
+      `).join('');
+      renderTags();
+    }
+
+    // 尚未指定算誰的舊資料在兩個分頁都顯示，避免看不到。
+    function visibleRecords() {
+      if (!currentPerson) return [];
+      return records.filter(r => r.owner === currentPerson || !PERSONS.includes(r.owner));
+    }
+
+    function recordIsRepayment(r) {
+      return r.categoryId === REPAYMENT_CATEGORY_ID;
+    }
 
     // ---- categories ----
     async function fetchCategories() {
@@ -632,22 +714,31 @@
 
     function renderRecords() {
       const list = document.getElementById('records-list');
+      const shown = visibleRecords();
       let expense = 0;
       let income = 0;
-      records.forEach(r => {
+      // 「給阿拿的錢」是還款，不算支出。
+      shown.forEach(r => {
         const cents = Math.round(r.amount * 100);
-        if (recordIsIncome(r)) income += cents; else expense += cents;
+        if (recordIsIncome(r)) income += cents;
+        else if (!recordIsRepayment(r)) expense += cents;
       });
       document.getElementById('sum-expense').textContent = money(expense);
       document.getElementById('sum-income').textContent = money(income);
 
-      if (records.length === 0) {
-        list.innerHTML = '<div class="empty-hint">尚無紀錄</div>';
+      if (!currentPerson) {
+        list.innerHTML = '<div class="empty-hint">載入中…</div>';
         return;
       }
-      list.innerHTML = records.map(r => {
+      if (shown.length === 0) {
+        list.innerHTML = `<div class="empty-hint">${currentPerson} 尚無紀錄</div>`;
+        return;
+      }
+      list.innerHTML = shown.map(r => {
         const isIncome = recordIsIncome(r);
+        const isRepayment = recordIsRepayment(r);
         const who = r.recorderName || '未知記帳者';
+        const ownerHint = PERSONS.includes(r.owner) ? '' : '<span class="r-who">未指定算誰的</span>';
         return `
           <div class="record-item ${editingRecord?.id === r.id ? 'editing' : ''}"
               onclick="editRecord(${r.id})">
@@ -656,12 +747,13 @@
               <div class="r-top">
                 <span class="r-name">${escapeHTML(r.categoryName || '未命名分類')}</span>
                 <span class="r-who">${escapeHTML(who)} 記</span>
+                ${ownerHint}
                 ${splitTags(r.tag).map(t => `<span class="r-tag">${escapeHTML(t)}</span>`).join('')}
               </div>
               ${r.note ? `<div class="r-note">${escapeHTML(r.note)}</div>` : ''}
             </div>
-            <span class="r-amount ${isIncome ? 'income' : 'expense'}">
-              ${isIncome ? '+' : '−'}${money(Math.round(r.amount * 100))}
+            <span class="r-amount ${isIncome ? 'income' : isRepayment ? 'repay' : 'expense'}">
+              ${isIncome ? '+' : isRepayment ? '還款 ' : '−'}${money(Math.round(r.amount * 100))}
             </span>
           </div>
         `;
@@ -788,7 +880,11 @@
       document.getElementById('number-input').value = rec.amount;
       document.getElementById('note-input').value = rec.note || '';
       selectedTags = new Set(splitTags(rec.tag));
-      renderTags();
+      if (PERSONS.includes(rec.owner) && rec.owner !== currentPerson) {
+        currentPerson = rec.owner;
+        renderPersonTabs();
+      }
+      renderTagButtons();
       renderCategories();
       renderEditState();
       const d = parseDate(rec.date);
@@ -828,7 +924,12 @@
       const note = document.getElementById('note-input').value.trim();
       const amount = parseFloat(document.getElementById('number-input').value) || 0;
       const isEdit = editingRecord !== null;
+      if (!currentPerson) {
+        showToast('請先選擇分頁');
+        return;
+      }
       const payload = {
+        owner: currentPerson,
         categoryId: selectedCat.id,
         note,
         tag: joinTags(selectedTags),
@@ -918,7 +1019,9 @@
         const data = await requestJSON(`/api/records?month=${month}`, {},
           data => Array.isArray(data) && data.every(isRecord));
         if (version !== calendarLoadVersion) return;
-        calendarRecordDays = new Set(data.map(r => r.date));
+        calendarRecordDays = new Set(data
+          .filter(r => r.owner === currentPerson || !PERSONS.includes(r.owner))
+          .map(r => r.date));
       } catch (error) {
         if (version !== calendarLoadVersion) return;
         logError('載入月曆紀錄失敗', error);
@@ -964,7 +1067,7 @@
       document.getElementById('cal-grid').innerHTML = cells.join('');
       document.getElementById('cal-legend').innerHTML = calendarRecordDays === null
         ? (calendarLoadFailed ? '無法載入紀錄，暫時不顯示空白日' : '載入中…')
-        : '<span class="dot"></span>紅色：當天沒有任何紀錄';
+        : `<span class="dot"></span>紅色：${escapeHTML(currentPerson || '')} 當天沒有任何紀錄`;
     }
 
     // ---- helpers ----
