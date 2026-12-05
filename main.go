@@ -81,6 +81,8 @@ func main() {
 	r.PUT("/api/records/:id", recHandler.Update)
 	r.DELETE("/api/records/:id", recHandler.Delete)
 	r.GET("/api/records", recHandler.List)
+	r.GET("/api/settlement", recHandler.Settlement)
+	r.GET("/api/me", recHandler.Me)
 	r.GET("/api/spend-categories", recHandler.ListSpendCategories)
 	r.POST("/api/spend-categories", recHandler.CreateSpendCategory)
 	r.POST("/api/validate-line-userId", recHandler.ValidateLineUserID)

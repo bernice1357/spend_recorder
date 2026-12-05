@@ -68,15 +68,17 @@ func handleEvent(
 		logger.Printf("[line] 略過無法回覆的事件: event=%s 缺少 userId 或 replyToken", event.Type)
 		return
 	}
-	var count int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM lineUserWhitelist WHERE user_id = ?`, *event.Source.UserID,
-	).Scan(&count); err != nil {
-		logger.Printf("[line] 白名單查詢失敗: %v", err)
+	// person 是提問者在帳本中的代號（尼／拿），供記帳問答解讀「我」。
+	var person string
+	err := db.QueryRowContext(ctx,
+		`SELECT person FROM lineUserWhitelist WHERE user_id = ?`, *event.Source.UserID,
+	).Scan(&person)
+	if err == sql.ErrNoRows {
+		logger.Printf("[line] 略過未授權的事件: event=%s", event.Type)
 		return
 	}
-	if count == 0 {
-		logger.Printf("[line] 略過未授權的事件: event=%s", event.Type)
+	if err != nil {
+		logger.Printf("[line] 白名單查詢失敗: %v", err)
 		return
 	}
 
@@ -90,7 +92,7 @@ func handleEvent(
 		}
 		// 分析不隨 webhook 斷線取消，仍限制最多執行 40 秒。
 		analysisCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 40*time.Second)
-		answer, err := analyzer.Answer(analysisCtx, *event.Message.Text)
+		answer, err := analyzer.Answer(analysisCtx, *event.Message.Text, person)
 		cancel()
 		if err != nil {
 			logger.Printf("[line] 記帳分析失敗: %v", err)

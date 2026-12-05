@@ -20,6 +20,7 @@ type analysisQuery struct {
 	Kind        string   `json:"kind"`
 	Keyword     string   `json:"keyword"`
 	Tag         string   `json:"tag"`
+	Owner       string   `json:"owner"`
 	GroupBy     string   `json:"groupBy"`
 	Details     bool     `json:"details"`
 	Order       string   `json:"order"`
@@ -48,6 +49,7 @@ type analysisRecord struct {
 	CategoryID   string `json:"categoryId"`
 	CategoryName string `json:"categoryName"`
 	Tag          string `json:"tag"`
+	Owner        string `json:"owner"`
 	Note         string `json:"note"`
 	AmountCents  int64  `json:"amountCents"`
 	Date         string `json:"date"`
@@ -70,6 +72,7 @@ var analysisGroupColumns = map[string]string{
 	"day":      "r.date",
 	"month":    "substr(r.date, 1, 7)",
 	"tag":      "r.tag",
+	"owner":    "r.owner",
 }
 
 var analysisOrders = map[string]string{
@@ -79,11 +82,12 @@ var analysisOrders = map[string]string{
 }
 
 // 先將每筆金額轉為百分之一單位的整數，避免直接累加 REAL 的浮點誤差。
+// 「給阿拿的錢」是還款，不算收入也不算支出。
 const analysisTotalColumns = `COUNT(*),
 	COALESCE(SUM(CAST(ROUND(r.amount * 100) AS INTEGER)), 0),
 	COALESCE(SUM(CASE WHEN r.category_id = 'income'
 		THEN CAST(ROUND(r.amount * 100) AS INTEGER) ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN r.category_id <> 'income'
+	COALESCE(SUM(CASE WHEN r.category_id NOT IN ('income', '` + RepaymentCategoryID + `')
 		THEN CAST(ROUND(r.amount * 100) AS INTEGER) ELSE 0 END), 0),
 	COALESCE(MIN(CAST(ROUND(r.amount * 100) AS INTEGER)), 0),
 	COALESCE(MAX(CAST(ROUND(r.amount * 100) AS INTEGER)), 0),
@@ -121,6 +125,9 @@ func (q analysisQuery) validate(categories []analysisCategory) error {
 	}
 	if q.Kind != "all" && q.Kind != "income" && q.Kind != "expense" {
 		return errors.New("收支類型不正確")
+	}
+	if q.Owner != "" && !isPerson(q.Owner) {
+		return errors.New("算誰的條件不正確")
 	}
 	if _, ok := analysisGroupColumns[q.GroupBy]; !ok {
 		return errors.New("分組條件不正確")
@@ -168,7 +175,12 @@ func (q analysisQuery) filter() (string, []interface{}) {
 	if q.Kind == "income" {
 		conditions = append(conditions, "r.category_id = 'income'")
 	} else if q.Kind == "expense" {
-		conditions = append(conditions, "r.category_id <> 'income'")
+		conditions = append(conditions, "r.category_id NOT IN ('income', ?)")
+		args = append(args, RepaymentCategoryID)
+	}
+	if q.Owner != "" {
+		conditions = append(conditions, "r.owner = ?")
+		args = append(args, q.Owner)
 	}
 	if q.Keyword != "" {
 		conditions = append(conditions, "(instr(r.tag, ?) > 0 OR instr(r.note, ?) > 0)")
@@ -225,7 +237,7 @@ func (a *Analyzer) queryAnalysis(ctx context.Context, query analysisQuery) (anal
 	if query.Details {
 		detailArgs := append(append([]interface{}{}, args...), query.Limit)
 		rows, err := a.db.QueryContext(ctx,
-			`SELECT r.id, r.category_id, COALESCE(c.name, r.category_id), r.tag, r.note,
+			`SELECT r.id, r.category_id, COALESCE(c.name, r.category_id), r.tag, r.owner, r.note,
 			 CAST(ROUND(r.amount * 100) AS INTEGER), r.date, COALESCE(r.created_at, '')`+
 				from+" ORDER BY "+analysisOrders[query.Order]+" LIMIT ?", detailArgs...)
 		if err != nil {
@@ -234,7 +246,7 @@ func (a *Analyzer) queryAnalysis(ctx context.Context, query analysisQuery) (anal
 		defer rows.Close()
 		for rows.Next() {
 			var rec analysisRecord
-			if err := rows.Scan(&rec.ID, &rec.CategoryID, &rec.CategoryName, &rec.Tag,
+			if err := rows.Scan(&rec.ID, &rec.CategoryID, &rec.CategoryName, &rec.Tag, &rec.Owner,
 				&rec.Note, &rec.AmountCents, &rec.Date, &rec.CreatedAt); err != nil {
 				return result, err
 			}

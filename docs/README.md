@@ -23,7 +23,9 @@ cash_carole_record/
 │   └── README.md
 ├── migrations/
 │   ├── 001_records_category_foreign_key.sql
-│   └── 002_records_line_user_id.sql
+│   ├── 002_records_line_user_id.sql
+│   ├── 003_whitelist_display_name.sql
+│   └── 004_record_owner_and_person.sql
 ├── logs/                         # 服務啟動時建立
 │   ├── app-YYYY-MM-DD.log
 │   ├── gin.log                   # 舊版留下的日誌，保留不再寫入
@@ -119,9 +121,9 @@ cash_carole_record/
 
 | 資料表 | 用途 | 主要欄位 |
 | --- | --- | --- |
-| `records` | 每筆記帳資料與原始記帳者。 | `id`、`category_id`、`tag`、`note`、`amount`、`date`、`created_at`、`line_user_id`。 |
+| `records` | 每筆記帳資料、原始記帳者與算誰的。 | `id`、`category_id`、`tag`、`note`、`amount`、`date`、`created_at`、`line_user_id`、`owner`。 |
 | `spendCategories` | 記帳分類與顯示圖示。 | `id`、`name`、`icon`。 |
-| `lineUserWhitelist` | LINE 使用者授權名單。 | `user_id`、`created_at`。 |
+| `lineUserWhitelist` | LINE 使用者授權名單。 | `user_id`、`display_name`、`person`、`created_at`。 |
 
 `records.category_id` 以外鍵參照 `spendCategories.id`，並建立 `idx_records_category_id` 索引。
 `ON UPDATE CASCADE` 會在分類 ID 更新時同步更新記帳；`ON DELETE RESTRICT` 禁止刪除仍被使用的分類。
@@ -130,9 +132,13 @@ cash_carole_record/
 `records.line_user_id` 儲存原始記帳者的 LINE userId，API 欄位名稱為 `lineUserId`。
 新增時由前端讀取登入後保存的 `lineUserId`，後端要求非空並檢查 LINE 使用者白名單。
 目前沿用前端傳送 ID 的方式，白名單檢查不等於驗證 LINE 登入憑證。
-編輯只更新記帳內容，不覆寫原作者。查詢、統計與 Gemini 問答仍使用共用帳本，不依作者篩選。
+編輯只更新記帳內容與 `owner`，不覆寫原作者。
+
+`records.owner` 是這筆算誰的（尼／拿），統計與 Gemini 問答依此拆分，與記帳者無關；
+`lineUserWhitelist.person` 是白名單使用者是尼還是拿，新增時未提供 `owner` 就用記帳者的 `person`。
+tag 拿／尼表示該人幫對方出錢，因此 tag 不能等於 `owner`。規則與結算公式見根目錄 README「記帳規則」。
 `LIFF_ID` 是應用程式 ID，不作為個人識別。
-`income` 分類視為收入，其餘分類視為支出。
+`income` 分類視為收入，`for-anna`（給阿拿的錢）視為尼還拿的還款、不算收支，其餘分類視為支出。
 
 ## `docs/`
 
@@ -146,6 +152,8 @@ cash_carole_record/
 | --- | --- |
 | [001_records_category_foreign_key.sql](../migrations/001_records_category_foreign_key.sql) | 為既有 `records` 新增分類外鍵的交易式遷移。建立新表、複製全部資料、替換舊表、保留遞增序號，最後建立分類索引並檢查外鍵。 |
 | [002_records_line_user_id.sql](../migrations/002_records_line_user_id.sql) | 為既有 `records` 新增 `line_user_id TEXT NOT NULL DEFAULT ''`，並依使用者指定將既有紀錄作者填為 `Ud4af9c2ce7cca29234bfeb60b9da4198`。之後新增紀錄使用當時登入者的 ID。 |
+| [003_whitelist_display_name.sql](../migrations/003_whitelist_display_name.sql) | 為白名單新增 `display_name`，用於標示記帳者。 |
+| [004_record_owner_and_person.sql](../migrations/004_record_owner_and_person.sql) | 新增 `lineUserWhitelist.person` 與 `records.owner`，依 tag 補舊紀錄的 `owner`；之後須執行 `scripts/sql/set-person/set_person.sql` 指定 userId 是尼或拿並補齊其餘 `owner`。 |
 
 遷移不在服務啟動時自動執行，也不應重複套用到已有此外鍵的資料庫。
 執行前先備份，確認沒有孤立紀錄，並檢查原表的額外欄位、索引、trigger、view 與其他表參照。
@@ -239,8 +247,8 @@ Gemini 單次 HTTP 呼叫上限為 20 秒；LINE API client 的 HTTP 呼叫上�
 | --- | --- |
 | [index.html](../internal/web-frontend/index.html) | 首頁，提供記帳工具與每月統計連結。沒有登入狀態時，將原網址編碼成 `returnTo` 並導向登入頁；已登入時留在首頁。 |
 | [liffLogin.html](../internal/web-frontend/liffLogin.html) | LINE 登入與白名單驗證頁。取得 LIFF 設定、初始化 SDK、取得 LINE profile，再向後端驗證白名單；成功後保存 `lineUserId`，並返回已驗證的原始目的地。包含一次自動登入、手動重試與失敗階段日誌。 |
-| [spendInput.html](../internal/web-frontend/spendInput.html) | 記帳操作頁。沒有登入狀態時帶上 `returnTo` 導向登入頁。包含日期切換、當日紀錄、分類選取與新增、金額／備註／tag 輸入，以及紀錄新增、編輯、刪除和操作提示。分類名稱與圖示必填，圖示自行輸入；分類選取時四邊框與底色變色。tag 有尼、拿與房屋圖示，編輯帶入原 tag。金額初始及儲存後為 0，點入清除預設 0，空白離開恢復 0。成功新增或更新後依最近使用順序排列分類，同一瀏覽器依帳號保存。新增時傳送登入者 `lineUserId`，編輯保留原作者；分類載入失敗時提供重試按鈕。 |
-| [statistics.html](../internal/web-frontend/statistics.html) | 每月統計頁，由首頁進入。提供月份、支出／收入／結餘與圓餅圖／長條圖切換、分類占比及金額排序明細。透過 `/api/records?month=YYYY-MM` 讀取指定月份；`income` 為收入，其餘分類為支出。結餘圖比較收支，總額顯示收入減支出。金額以分加總；負數改以長條圖呈現，標示實際正負值。 |
+| [spendInput.html](../internal/web-frontend/spendInput.html) | 記帳操作頁。沒有登入狀態時帶上 `returnTo` 導向登入頁。包含日期切換、當日紀錄、分類選取與新增、金額／備註／tag 輸入，以及紀錄新增、編輯、刪除和操作提示。分類名稱與圖示必填，圖示自行輸入；分類選取時四邊框與底色變色。上方「尼／拿」分頁決定這筆算誰的，列表、當日總額與月曆空白日只看目前分頁的人；每個分頁的 tag 只顯示對方與房屋圖示，編輯帶入原 tag 並切到該筆的分頁，編輯中切換分頁即移到另一個人。登入者由 `/api/me` 判斷，預設為自己的分頁。金額初始及儲存後為 0，點入清除預設 0，空白離開恢復 0。成功新增或更新後依最近使用順序排列分類，同一瀏覽器依帳號保存。新增時傳送登入者 `lineUserId`，編輯保留原作者；分類載入失敗時提供重試按鈕。 |
+| [statistics.html](../internal/web-frontend/statistics.html) | 每月統計頁，由首頁進入。提供月份、支出／收入／結餘、全部／尼／拿與圓餅圖／長條圖切換、分類占比、誰付的及金額排序明細。透過 `/api/records?month=YYYY-MM` 讀取指定月份，依 `owner` 篩選；`income` 為收入，`for-anna` 不算收支，其餘分類為支出。「給阿拿的錢」區塊由 `/api/settlement` 取得累計結算。結餘圖比較收支，總額顯示收入減支出。金額以分加總；負數改以長條圖呈現，標示實際正負值。 |
 | [errorLogging.js](../internal/web-frontend/errorLogging.js) | 前端頁面共用的 API 檢查與日誌工具。`requestJSON()` 檢查 HTTP、JSON 與資料格式；`logError()` 去除重複上報；`sendFrontendLog()` 統一送至後端，並監聽未處理的 JavaScript、Promise 與資源載入錯誤。 |
 
 ### 登入後如何回到原本頁面
@@ -275,8 +283,10 @@ Gemini 單次 HTTP 呼叫上限為 20 秒；LINE API client 的 HTTP 呼叫上�
 | --- | --- | --- |
 | `POST` | `/webhook` | `line/webhookEventHandler.go`：接收 LINE 事件。 |
 | `GET` | `/api/records` | `record/handler.go` 的 `List()`：查詢紀錄，可用 `date=YYYY-MM-DD` 或 `month=YYYY-MM` 篩選；兩者同時提供時以 `date` 為優先。月份格式錯誤回傳 400。 |
-| `POST` | `/api/records` | `record/handler.go` 的 `Create()`：新增紀錄，必須提供白名單內的 `lineUserId`，儲存為原作者；缺少 ID 回傳 400，未授權回傳 403。 |
-| `PUT` | `/api/records/:id` | `record/handler.go` 的 `Update()`：修改紀錄，保留原始 `lineUserId`，忽略請求中的作者欄位。 |
+| `POST` | `/api/records` | `record/handler.go` 的 `Create()`：新增紀錄，必須提供白名單內的 `lineUserId`，儲存為原作者；`owner` 預設為記帳者的 `person`，與 tag 矛盾時回傳 400；缺少 ID 回傳 400，未授權回傳 403。 |
+| `PUT` | `/api/records/:id` | `record/handler.go` 的 `Update()`：修改紀錄與 `owner`，保留原始 `lineUserId`，忽略請求中的作者欄位；未帶 `owner` 時保留原值。 |
+| `GET` | `/api/me` | `record/handler.go` 的 `Me()`：依 `lineUserId` 回傳 `person` 與顯示名稱；不在白名單回傳 403。 |
+| `GET` | `/api/settlement` | `record/handler.go` 的 `Settlement()`：依 `month=YYYY-MM` 計算累計到月底的給阿拿的錢與當月明細。 |
 | `DELETE` | `/api/records/:id` | `record/handler.go` 的 `Delete()`：刪除紀錄。 |
 | `GET` | `/api/spend-categories` | `record/handler.go` 的 `ListSpendCategories()`：取得分類。 |
 | `POST` | `/api/spend-categories` | `record/handler.go` 的 `CreateSpendCategory()`：新增分類。 |
@@ -306,5 +316,6 @@ Gemini 單次 HTTP 呼叫上限為 20 秒；LINE API client 的 HTTP 呼叫上�
 | 每日三餐提醒時間與推播 | `internal/line/mealReminder.go`；啟動位置為 `main.go`。 |
 | 三餐完整性判斷 | `internal/record/mealReminder.go`。 |
 | 記帳者欄位與既有作者遷移 | `internal/record/model.go`、`db.go`、`handler.go` 與 `migrations/002_records_line_user_id.sql`。 |
+| 算誰的、尼／拿對應與結算 | `internal/record/handler.go`（`Create()`、`Update()`、`Me()`、`Settlement()`）、`migrations/004_record_owner_and_person.sql`、`scripts/sql/set-person/`。 |
 | LINE 前端登入 | `internal/web-frontend/liffLogin.html`。 |
 | 前端錯誤收集與上報 | `internal/web-frontend/errorLogging.js`，後端接收位置在 `main.go`。 |
