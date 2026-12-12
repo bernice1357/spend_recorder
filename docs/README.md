@@ -130,8 +130,7 @@ cash_carole_record/
 `db.go` 透過 DSN 為連線池中的每個新連線啟用 `foreign_keys(1)`；舊服務需重啟才會使用新連線設定。
 
 `records.line_user_id` 儲存原始記帳者的 LINE userId，API 欄位名稱為 `lineUserId`。
-新增時由前端讀取登入後保存的 `lineUserId`，後端要求非空並檢查 LINE 使用者白名單。
-目前沿用前端傳送 ID 的方式，白名單檢查不等於驗證 LINE 登入憑證。
+新增時由後端取自 session token 內、經 LINE 驗證過的 userId（`internal/auth`），忽略請求中的 `lineUserId`。
 編輯只更新記帳內容與 `owner`，不覆寫原作者。
 
 `records.owner` 是這筆算誰的（尼／拿），統計與 Gemini 問答依此拆分，與記帳者無關；
@@ -246,8 +245,8 @@ Gemini 單次 HTTP 呼叫上限為 20 秒；LINE API client 的 HTTP 呼叫上�
 | 檔案 | 放了什麼 |
 | --- | --- |
 | [index.html](../internal/web-frontend/index.html) | 首頁，提供記帳工具與每月統計連結。沒有登入狀態時，將原網址編碼成 `returnTo` 並導向登入頁；已登入時留在首頁。 |
-| [liffLogin.html](../internal/web-frontend/liffLogin.html) | LINE 登入與白名單驗證頁。取得 LIFF 設定、初始化 SDK、取得 LINE profile，再向後端驗證白名單；成功後保存 `lineUserId`，並返回已驗證的原始目的地。包含一次自動登入、手動重試與失敗階段日誌。 |
-| [spendInput.html](../internal/web-frontend/spendInput.html) | 記帳操作頁。沒有登入狀態時帶上 `returnTo` 導向登入頁。包含日期切換、當日紀錄、分類選取與新增、金額／備註／tag 輸入，以及紀錄新增、編輯、刪除和操作提示。分類名稱與圖示必填，圖示自行輸入；分類選取時四邊框與底色變色。上方「尼／拿」分頁決定這筆算誰的，列表、當日總額與月曆空白日只看目前分頁的人；每個分頁的 tag 只顯示對方與房屋圖示，編輯帶入原 tag 並切到該筆的分頁，編輯中切換分頁即移到另一個人。登入者由 `/api/me` 判斷，預設為自己的分頁。金額初始及儲存後為 0，點入清除預設 0，空白離開恢復 0。成功新增或更新後依最近使用順序排列分類，同一瀏覽器依帳號保存。新增時傳送登入者 `lineUserId`，編輯保留原作者；分類載入失敗時提供重試按鈕。 |
+| [liffLogin.html](../internal/web-frontend/liffLogin.html) | LINE 登入與白名單驗證頁。取得 LIFF 設定、初始化 SDK、取得 ID token 送至 `/api/login`；成功後保存 session token，並返回已驗證的原始目的地。包含一次自動登入、手動重試與失敗階段日誌。 |
+| [spendInput.html](../internal/web-frontend/spendInput.html) | 記帳操作頁。沒有登入狀態時帶上 `returnTo` 導向登入頁。包含日期切換、當日紀錄、分類選取與新增、金額／備註／tag 輸入，以及紀錄新增、編輯、刪除和操作提示。分類名稱與圖示必填，圖示自行輸入；分類選取時四邊框與底色變色。上方「尼／拿」分頁決定這筆算誰的，列表、當日總額與月曆空白日只看目前分頁的人；每個分頁的 tag 只顯示對方與房屋圖示，編輯帶入原 tag 並切到該筆的分頁，編輯中切換分頁即移到另一個人。登入者由 `/api/me` 判斷，預設為自己的分頁。金額初始及儲存後為 0，點入清除預設 0，空白離開恢復 0。成功新增或更新後依最近使用順序排列分類，同一瀏覽器依帳號保存。記帳者由後端依登入憑證決定，編輯保留原作者；分類載入失敗時提供重試按鈕。 |
 | [statistics.html](../internal/web-frontend/statistics.html) | 每月統計頁，由首頁進入。提供月份、支出／收入／結餘、全部／尼／拿與圓餅圖／長條圖切換、分類占比、誰付的及金額排序明細。透過 `/api/records?month=YYYY-MM` 讀取指定月份，依 `owner` 篩選；`income` 為收入，`for-anna` 不算收支，其餘分類為支出。「給阿拿的錢」區塊由 `/api/settlement` 取得累計結算。結餘圖比較收支，總額顯示收入減支出。金額以分加總；負數改以長條圖呈現，標示實際正負值。 |
 | [errorLogging.js](../internal/web-frontend/errorLogging.js) | 前端頁面共用的 API 檢查與日誌工具。`requestJSON()` 檢查 HTTP、JSON 與資料格式；`logError()` 去除重複上報；`sendFrontendLog()` 統一送至後端，並監聽未處理的 JavaScript、Promise 與資源載入錯誤。 |
 
@@ -277,20 +276,20 @@ Gemini 單次 HTTP 呼叫上限為 20 秒；LINE API client 的 HTTP 呼叫上�
 
 ## HTTP 路由索引
 
-所有路由都在 `main.go` 註冊。
+所有路由都在 `main.go` 的 `newRouter()` 註冊。除 `/webhook`、`/api/login`、`/api/log`、`/api/liff-config` 與靜態檔案外，`/api` 路由都經過 `auth.Handler.Middleware()`：需要有效 session token，且使用者仍在白名單。`main_test.go` 會檢查每條路由都有歸類。
 
 | 方法 | 路徑 | 處理位置與用途 |
 | --- | --- | --- |
 | `POST` | `/webhook` | `line/webhookEventHandler.go`：接收 LINE 事件。 |
+| `POST` | `/api/login` | `auth/handler.go` 的 `Login()`：向 LINE 驗證 LIFF ID token、確認白名單並更新顯示名稱，回傳 session token；ID token 無效回傳 401（`code=id_token_invalid`），不在白名單回傳 403。 |
 | `GET` | `/api/records` | `record/handler.go` 的 `List()`：查詢紀錄，可用 `date=YYYY-MM-DD` 或 `month=YYYY-MM` 篩選；兩者同時提供時以 `date` 為優先。月份格式錯誤回傳 400。 |
-| `POST` | `/api/records` | `record/handler.go` 的 `Create()`：新增紀錄，必須提供白名單內的 `lineUserId`，儲存為原作者；`owner` 預設為記帳者的 `person`，與 tag 矛盾時回傳 400；缺少 ID 回傳 400，未授權回傳 403。 |
+| `POST` | `/api/records` | `record/handler.go` 的 `Create()`：新增紀錄，記帳者為登入者本人；`owner` 預設為記帳者的 `person`，與 tag 矛盾時回傳 400。 |
 | `PUT` | `/api/records/:id` | `record/handler.go` 的 `Update()`：修改紀錄與 `owner`，保留原始 `lineUserId`，忽略請求中的作者欄位；未帶 `owner` 時保留原值。 |
-| `GET` | `/api/me` | `record/handler.go` 的 `Me()`：依 `lineUserId` 回傳 `person` 與顯示名稱；不在白名單回傳 403。 |
+| `GET` | `/api/me` | `record/handler.go` 的 `Me()`：回傳登入者的 `person` 與顯示名稱。 |
 | `GET` | `/api/settlement` | `record/handler.go` 的 `Settlement()`：依 `month=YYYY-MM` 計算累計到月底的給阿拿的錢與當月明細。 |
 | `DELETE` | `/api/records/:id` | `record/handler.go` 的 `Delete()`：刪除紀錄。 |
 | `GET` | `/api/spend-categories` | `record/handler.go` 的 `ListSpendCategories()`：取得分類。 |
 | `POST` | `/api/spend-categories` | `record/handler.go` 的 `CreateSpendCategory()`：新增分類。 |
-| `POST` | `/api/validate-line-userId` | `record/handler.go` 的 `ValidateLineUserID()`：查詢是否在白名單。 |
 | `POST` | `/api/log` | `main.go`：接收前端日誌，同步寫入 app 每日日誌與終端機。 |
 | `GET` | `/api/liff-config` | `main.go`：回傳前端 LIFF ID。 |
 | `GET` | `/`、`/index.html` | `main.go` 的靜態檔案服務：提供首頁。 |

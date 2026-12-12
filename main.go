@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"io"
 	"log"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"cash_carole_record/internal/auth"
 	"cash_carole_record/internal/config"
 	"cash_carole_record/internal/line"
 	"cash_carole_record/internal/logging"
@@ -69,23 +71,41 @@ func main() {
 			log.Printf("[record] 關閉 SQLite 失敗: %v", err)
 		}
 	}()
-	recHandler := record.NewHandler(db)
 	analyzer := record.NewAnalyzer(db, cfg.GeminiAPIKey, cfg.GeminiModel)
 	stopMealReminder := line.StartDailyMealReminder(db, client, cfg.PublicBaseURL)
 	defer stopMealReminder()
 
+	channelID := cfg.LineLoginChannelID
+	if channelID == "" {
+		channelID = auth.ChannelIDFromLiffID(cfg.LiffID)
+	}
+	if channelID == "" {
+		log.Printf("[auth] 無法取得 LINE Login channel ID（請設定 LIFF_ID 或 LINE_LOGIN_CHANNEL_ID），網頁登入將失敗")
+	}
+	sessionKey, err := auth.LoadOrCreateKey("data/session.key")
+	if err != nil {
+		log.Fatalf("[auth] %v", err)
+	}
+	authHandler := auth.NewHandler(db, auth.NewLineVerifier(channelID), auth.NewSessions(sessionKey))
+
+	r := newRouter(db, authHandler, cfg.LiffID,
+		line.WebhookHandler(client, cfg.ChannelSecret, db, analyzer, webhookLogger))
+
+	addr := ":" + cfg.Port
+	log.Printf("[main] 服務啟動，監聽 %s", addr)
+	if err := r.Run(addr); err != nil {
+		log.Fatalf("[main] %v", err)
+	}
+}
+
+// newRouter 設定所有路由。除了 webhook（LINE 簽章驗證）、登入、LIFF 設定、前端日誌與靜態檔案外，
+// 所有 /api 路由都需通過 session 驗證。
+func newRouter(db *sql.DB, authHandler *auth.Handler, liffID string, webhook gin.HandlerFunc) *gin.Engine {
+	recHandler := record.NewHandler(db)
 	r := gin.Default()
 
-	r.POST("/webhook", line.WebhookHandler(client, cfg.ChannelSecret, db, analyzer, webhookLogger))
-	r.POST("/api/records", recHandler.Create)
-	r.PUT("/api/records/:id", recHandler.Update)
-	r.DELETE("/api/records/:id", recHandler.Delete)
-	r.GET("/api/records", recHandler.List)
-	r.GET("/api/settlement", recHandler.Settlement)
-	r.GET("/api/me", recHandler.Me)
-	r.GET("/api/spend-categories", recHandler.ListSpendCategories)
-	r.POST("/api/spend-categories", recHandler.CreateSpendCategory)
-	r.POST("/api/validate-line-userId", recHandler.ValidateLineUserID)
+	r.POST("/webhook", webhook)
+	r.POST("/api/login", authHandler.Login)
 	r.POST("/api/log", func(c *gin.Context) {
 		var req struct {
 			Msg   string `json:"msg" binding:"required,max=4096"`
@@ -103,18 +123,25 @@ func main() {
 		c.JSON(200, gin.H{"ok": true})
 	})
 	r.GET("/api/liff-config", func(c *gin.Context) {
-		c.JSON(200, gin.H{"liffId": cfg.LiffID})
+		c.JSON(200, gin.H{"liffId": liffID})
 	})
+
+	api := r.Group("/api", authHandler.Middleware())
+	api.POST("/records", recHandler.Create)
+	api.PUT("/records/:id", recHandler.Update)
+	api.DELETE("/records/:id", recHandler.Delete)
+	api.GET("/records", recHandler.List)
+	api.GET("/settlement", recHandler.Settlement)
+	api.GET("/me", recHandler.Me)
+	api.GET("/spend-categories", recHandler.ListSpendCategories)
+	api.POST("/spend-categories", recHandler.CreateSpendCategory)
 
 	// 未匹配到路由時，fallback 到靜態檔案
 	fileServer := http.FileServer(http.Dir("internal/web-frontend"))
 	r.NoRoute(func(c *gin.Context) {
+		// 要求瀏覽器每次向伺服器確認是否有新版（未變更時回 304），避免 LINE 內建瀏覽器沿用舊版 JS。
+		c.Header("Cache-Control", "no-cache")
 		fileServer.ServeHTTP(c.Writer, c.Request)
 	})
-
-	addr := ":" + cfg.Port
-	log.Printf("[main] 服務啟動，監聽 %s", addr)
-	if err := r.Run(addr); err != nil {
-		log.Fatalf("[main] %v", err)
-	}
+	return r
 }

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"cash_carole_record/internal/auth"
 )
 
 type Handler struct {
@@ -60,9 +62,10 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	rec.LineUserID = strings.TrimSpace(rec.LineUserID)
+	// 記帳者一律取自已驗證的登入身分，忽略前端傳入的 lineUserId。
+	rec.LineUserID = auth.UserID(c)
 	if rec.LineUserID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "lineUserId is required"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "login required"})
 		return
 	}
 	var recorderPerson string
@@ -316,45 +319,12 @@ func (h *Handler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, records)
 }
 
-// POST /api/validate-line-userId
-// 驗證通過且帶有 displayName 時，順便更新白名單上的顯示名稱，供紀錄標示記帳者。
-func (h *Handler) ValidateLineUserID(c *gin.Context) {
-	var req struct {
-		UserID      string `json:"userId" binding:"required"`
-		DisplayName string `json:"displayName" binding:"max=100"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		log.Printf("[record] 解析白名單驗證參數失敗: method=%s path=%s err=%v",
-			c.Request.Method, c.FullPath(), err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "userId is required"})
-		return
-	}
-	var count int
-	if err := h.db.QueryRow(
-		`SELECT COUNT(*) FROM lineUserWhitelist WHERE user_id = ?`, req.UserID,
-	).Scan(&count); err != nil {
-		log.Printf("[record] 查詢白名單失敗: method=%s path=%s err=%v",
-			c.Request.Method, c.FullPath(), err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if name := strings.TrimSpace(req.DisplayName); count > 0 && name != "" {
-		if _, err := h.db.Exec(
-			`UPDATE lineUserWhitelist SET display_name = ? WHERE user_id = ?`, name, req.UserID,
-		); err != nil {
-			// 名稱只用於顯示，更新失敗不影響登入。
-			log.Printf("[record] 更新白名單顯示名稱失敗: %v", err)
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{"valid": count > 0})
-}
-
-// GET /api/me?lineUserId=...
+// GET /api/me
 // 回傳登入者是尼還是拿，供記帳頁決定預設分頁；person 為空代表白名單尚未設定。
 func (h *Handler) Me(c *gin.Context) {
-	userID := strings.TrimSpace(c.Query("lineUserId"))
+	userID := auth.UserID(c)
 	if userID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "lineUserId is required"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "login required"})
 		return
 	}
 	var person, displayName string

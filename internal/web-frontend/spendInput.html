@@ -401,20 +401,10 @@
     .category-submit { background: #2e9e5b; color: #fff; }
     .category-submit:disabled { opacity: 0.6; cursor: wait; }
   </style>
-  <script src="/errorLogging.js"></script>
+  <script src="/errorLogging.js?v=20261212-auth"></script>
   <script>
-    const loginURL = '/liffLogin.html?returnTo=' + encodeURIComponent(
-      window.location.pathname + window.location.search + window.location.hash
-    );
-    try {
-      // 尚未同步 LINE 顯示名稱的舊登入狀態，也需重新登入一次補上名稱。
-      if (!localStorage.getItem('lineUserId') || !localStorage.getItem('lineProfileSynced')) {
-        window.location.replace(loginURL);
-      }
-    } catch (error) {
-      logError('讀取登入狀態失敗', error);
-      window.location.replace(loginURL);
-    }
+    // 沒有後端簽發的有效登入憑證時前往登入頁（舊版只存 lineUserId 的狀態也需重新登入）。
+    requireLogin();
   </script>
 </head>
 <body>
@@ -585,10 +575,8 @@
 
     // ---- 尼／拿分頁 ----
     async function fetchMe() {
-      let lineUserId = null;
-      try { lineUserId = localStorage.getItem('lineUserId'); } catch {}
       try {
-        const me = await requestJSON('/api/me?lineUserId=' + encodeURIComponent(lineUserId || ''), {},
+        const me = await requestJSON('/api/me', {},
           data => data !== null && typeof data === 'object' && typeof data.person === 'string');
         if (PERSONS.includes(me.person)) myPerson = me.person;
       } catch (error) {
@@ -937,14 +925,11 @@
         // 編輯時切換日期即可把紀錄移到該日，與原本行為相同。
         date: formatDate(currentDate),
       };
-      if (!isEdit) {
-        let lineUserId = null;
-        try { lineUserId = localStorage.getItem('lineUserId'); } catch {}
-        if (!lineUserId || !lineUserId.trim()) {
-          showToast('缺少登入資訊，請重新登入');
-          return;
-        }
-        payload.lineUserId = lineUserId.trim();
+      // 記帳者由後端依登入憑證決定，不需傳送 lineUserId。
+      if (!getAuthToken()) {
+        showToast('登入已過期，請重新登入');
+        window.location.replace(loginPageURL());
+        return;
       }
 
       const button = document.getElementById('ok-btn');

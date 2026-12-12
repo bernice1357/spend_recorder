@@ -32,12 +32,62 @@ function sendFrontendLog(msg, level = 'info') {
   });
 }
 
+// ---- 登入狀態 ----
+// session token 由後端在 /api/login 驗證 LINE ID token 後簽發，所有受保護 API 都需帶上。
+const authTokenKey = 'authToken';
+const authExpiresAtKey = 'authExpiresAt';
+
+function getAuthToken() {
+  try {
+    const token = localStorage.getItem(authTokenKey);
+    const expiresAt = Number(localStorage.getItem(authExpiresAtKey));
+    // 提前 1 分鐘視為過期，避免送出途中失效。
+    if (token && expiresAt * 1000 - 60000 > Date.now()) return token;
+  } catch {}
+  return null;
+}
+
+function saveAuth(token, expiresAt, userId) {
+  localStorage.setItem(authTokenKey, token);
+  localStorage.setItem(authExpiresAtKey, String(expiresAt));
+  // userId 只用於區分各帳號的最近使用分類，不作為身分證明。
+  localStorage.setItem('lineUserId', userId);
+}
+
+function clearAuth() {
+  try {
+    localStorage.removeItem(authTokenKey);
+    localStorage.removeItem(authExpiresAtKey);
+  } catch {}
+}
+
+function loginPageURL() {
+  return '/liffLogin.html?returnTo=' + encodeURIComponent(
+    window.location.pathname + window.location.search + window.location.hash
+  );
+}
+
+// 頁面載入時呼叫：沒有有效登入狀態就前往登入頁。
+function requireLogin() {
+  if (!getAuthToken()) window.location.replace(loginPageURL());
+}
+
 async function requestJSON(url, options = {}, validate = () => true) {
   const method = options.method || 'GET';
   let status = null;
   try {
-    const res = await fetch(url, options);
+    const token = getAuthToken();
+    const headers = new Headers(options.headers || {});
+    if (token && !headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + token);
+    const res = await fetch(url, { ...options, headers });
     status = res.status;
+    if ((status === 401 || status === 403) && url.startsWith('/api/') && url !== '/api/login') {
+      // 登入失效或已被移出白名單：清除登入狀態，回登入頁重新驗證。
+      clearAuth();
+      if (window.location.pathname !== '/liffLogin.html') {
+        window.location.replace(loginPageURL());
+      }
+    }
     if (!res.ok) {
       throw new Error(`API 請求失敗，HTTP ${status}`);
     }
@@ -72,8 +122,10 @@ function isRecord(data) {
     && typeof data.date === 'string' && Number.isFinite(data.amount);
 }
 
-function isValidationResult(data) {
-  return data !== null && typeof data === 'object' && typeof data.valid === 'boolean';
+function isLoginResult(data) {
+  return data !== null && typeof data === 'object'
+    && typeof data.token === 'string' && Number.isInteger(data.expiresAt)
+    && typeof data.userId === 'string';
 }
 
 window.addEventListener('error', event => {
