@@ -153,7 +153,8 @@ Copy-Item .env.example .env
 | `PORT` | 否 | HTTP 監聽埠；未設定或為空時使用 `8080`。 |
 | `LINE_CHANNEL_SECRET` | 啟動必填 | Messaging API channel 的 secret，用於驗證 webhook 簽章。 |
 | `LINE_CHANNEL_ACCESS_TOKEN` | 啟動必填 | Messaging API channel 的 access token，用於回覆與私訊推播。 |
-| `LIFF_ID` | 前端登入必填 | LIFF 應用程式 ID，前端從 `/api/liff-config` 取得；未設定時登入頁顯示錯誤。 |
+| `LIFF_ID` | 前端登入必填 | LIFF 應用程式 ID，前端從 `/api/liff-config` 取得；未設定時登入頁顯示錯誤。後端也以它的前半段（LINE Login channel ID）驗證 ID token。LIFF 需開啟 `openid` scope（建議同時開 `profile`）。 |
+| `LINE_LOGIN_CHANNEL_ID` | 否 | LINE Login channel ID；未設定時取 `LIFF_ID` 的 `-` 前半段。 |
 | `GEMINI_API_KEY` | 記帳問答需要 | 未設定時，LINE 問答回覆設定提示。 |
 | `GEMINI_MODEL` | 否 | 程式預設為 `gemini-3.5-flash-lite`；此變數可自行加入 `.env`。 |
 | `PUBLIC_BASE_URL` | 否 | 對外 HTTPS 網址。設定後，三餐提醒會附「去記帳」按鈕，開啟當天記帳頁並預選缺少餐別的分類；未設定時只傳文字。 |
@@ -202,8 +203,11 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 
 圖文選單可開啟 `/spendInput.html` 或 `/statistics.html`。入口頁未保存登入狀態時，
 將原路徑、查詢參數與 fragment 編碼到登入頁的 `returnTo`。
-登入頁保存同分頁目的地並傳入 LINE 登入回呼網址；取得 profile 後，以 `profile.userId` 檢查白名單，
-成功後保存 `lineUserId` 並返回原頁面。已保存 ID 時，登入頁會先重新驗證白名單。
+登入頁保存同分頁目的地並傳入 LINE 登入回呼網址；LIFF 登入後以 `liff.getIDToken()` 取得 ID token，
+送到 `POST /api/login`。後端向 LINE 驗證 ID token、確認白名單後，簽發 30 天有效的 session token，
+前端存於 localStorage 並返回原頁面；之後所有受保護 API 都以 `Authorization: Bearer <token>` 帶上。
+session token 失效或使用者被移出白名單時，API 回傳 401／403，前端清除登入狀態並回到登入頁。
+簽章金鑰存於 `data/session.key`（第一次啟動自動產生）；刪除此檔並重啟即可讓所有登入失效。
 
 允許返回的路徑為 `/`、`/index.html`、`/spendInput.html` 與 `/statistics.html`。
 外部網址、登入頁本身及未知路徑不接受。沒有有效目的地時會顯示提示，請從入口連結重新開啟。
@@ -218,11 +222,10 @@ LIFF 的 `LIFF_ID` 則用於前端 LINE 登入；它是應用程式 ID，不是�
 | `spendCategories` | 分類 ID、名稱及圖示。 |
 | `lineUserWhitelist` | 可使用服務的 LINE userId、顯示名稱、`person`（尼／拿）與加入時間。 |
 
-新增記帳時，前端將登入後保存的 `lineUserId` 傳入 API，後端要求非空並檢查白名單，
-儲存為 `records.line_user_id`。`owner` 未提供時使用記帳者的 `person`；`owner` 只接受尼或拿，
+新增記帳時，後端以 session token 內已驗證的 LINE userId 作為記帳者，
+儲存為 `records.line_user_id`；請求中的 `lineUserId` 一律忽略。`owner` 未提供時使用記帳者的 `person`；`owner` 只接受尼或拿，
 且 tag 不能是 `owner` 本人（例如算拿的紀錄不能有 tag 拿），否則回傳 400。
 編輯可修改 `owner`，保留原作者；未帶 `owner` 時保留原值。
-目前白名單檢查依前端傳送的 ID 進行，不等於驗證 LINE 登入憑證。
 每日三餐檢查仍使用共用帳本，不依人分開。
 `income` 分類視為收入，「給阿拿的錢」（`for-anna`）視為還款，其餘分類視為支出。
 記帳頁每筆紀錄會標示記帳者，名稱來自 `lineUserWhitelist.display_name`，於使用者從 LINE 登入時自動更新。
@@ -364,16 +367,18 @@ Gemini 將問題轉為結構化查詢條件，程式驗證條件並使用參數�
 | GET | `/statistics.html` | 每月統計頁。 |
 | GET | `/errorLogging.js` | 前端共用 API 與錯誤上報工具。 |
 | POST | `/webhook` | LINE webhook，檢查簽章與來源使用者白名單。 |
+| POST | `/api/login` | 以 LIFF ID token 登入；向 LINE 驗證並確認白名單後回傳 session token。 |
 | GET | `/api/records` | 查詢紀錄；支援 `date=YYYY-MM-DD` 或 `month=YYYY-MM`，同時提供時優先使用 `date`。 |
-| POST | `/api/records` | 新增紀錄；必須提供白名單內的 `lineUserId`，`owner` 未提供時為記帳者本人。 |
+| POST | `/api/records` | 新增紀錄；記帳者為登入者本人，`owner` 未提供時為記帳者本人。 |
 | PUT | `/api/records/:id` | 修改紀錄（含 `owner`），保留原作者。 |
-| GET | `/api/me` | 依 `lineUserId` 回傳登入者的 `person`（尼／拿）與顯示名稱。 |
+| GET | `/api/me` | 回傳登入者的 `person`（尼／拿）與顯示名稱。 |
 | GET | `/api/settlement` | 依 `month=YYYY-MM` 回傳累計到月底的「給阿拿的錢」與當月明細（cents）。 |
 | DELETE | `/api/records/:id` | 刪除紀錄。 |
 | GET | `/api/spend-categories` | 查詢分類。 |
 | POST | `/api/spend-categories` | 新增分類。 |
-| POST | `/api/validate-line-userId` | 檢查 `userId` 是否在白名單。 |
 | GET | `/api/liff-config` | 取得前端所需的 `liffId`。 |
+
+除了 `/webhook`、`/api/login`、`/api/liff-config`、`/api/log` 與靜態頁面外，所有 `/api` 路由都需要有效的 session token，否則回傳 401。
 | POST | `/api/log` | 接收前端日誌。 |
 
 ## 錯誤日誌

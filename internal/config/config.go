@@ -13,6 +13,8 @@ type Config struct {
 	ChannelSecret      string
 	ChannelAccessToken string
 	LiffID             string
+	// LINE Login channel ID，用於驗證 LIFF ID token；未設定時從 LIFF_ID 的前半段取得。
+	LineLoginChannelID string
 	GeminiAPIKey       string
 	GeminiModel        string
 	// 對外 HTTPS 網址（例如 https://example.ngrok.app），提醒訊息用來組「去記帳」連結。
@@ -31,6 +33,7 @@ func Load() *Config {
 		ChannelSecret:      os.Getenv("LINE_CHANNEL_SECRET"),
 		ChannelAccessToken: os.Getenv("LINE_CHANNEL_ACCESS_TOKEN"),
 		LiffID:             os.Getenv("LIFF_ID"),
+		LineLoginChannelID: os.Getenv("LINE_LOGIN_CHANNEL_ID"),
 		GeminiAPIKey:       os.Getenv("GEMINI_API_KEY"),
 		GeminiModel:        getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
 		PublicBaseURL:      os.Getenv("PUBLIC_BASE_URL"),

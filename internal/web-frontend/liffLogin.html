@@ -58,14 +58,12 @@
     <p class="status-text">正在驗證中...</p>
   </div>
 
-  <script src="/errorLogging.js"></script>
+  <script src="/errorLogging.js?v=20261212-auth"></script>
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
   <script>
     const app = document.getElementById('app');
     const loginAttemptKey = 'liffLoginAttemptAt';
     const returnTargetKey = 'liffReturnTo';
-    // 完整登入並送出 LINE 顯示名稱後才設定；沒有此標記的舊登入狀態需重新走完整登入。
-    const profileSyncedKey = 'lineProfileSynced';
     const allowedReturnPaths = new Set(['/', '/index.html', '/spendInput.html', '/statistics.html']);
     const callbackParameters = new URLSearchParams(window.location.search);
     const callbackFragment = new URLSearchParams(window.location.hash.slice(1));
@@ -180,30 +178,15 @@
       try {
         loginStage = '確認返回頁面';
         returnTarget = resolveReturnTarget();
-        // localStorage 已有 userId 且已同步過顯示名稱時，只重新驗證白名單；
-        // 未同步過名稱時改走完整登入，才能取得 LINE 顯示名稱。
+        // 已有後端簽發且未過期的登入憑證時直接返回；憑證是否仍有效由每次 API 呼叫檢查。
         loginStage = '讀取登入狀態';
-        const savedUserId = hasLoginCallback ? null : localStorage.getItem('lineUserId');
-        const profileSynced = localStorage.getItem(profileSyncedKey) === '1';
-        if (savedUserId && !profileSynced) {
-          sendLog('尚未同步 LINE 顯示名稱，改走完整登入');
+        if (!hasLoginCallback && getAuthToken()) {
+          returnToOriginalPage('已有有效登入狀態');
+          return;
         }
-        if (savedUserId && profileSynced) {
-          loginStage = '重新驗證白名單';
-          sendLog('localStorage 有登入狀態，重新驗證中');
-          showLoading('驗證中...');
-          const data = await requestJSON('/api/validate-line-userId', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: savedUserId })
-          }, isValidationResult);
-          if (data.valid) {
-            returnToOriginalPage('重新驗證通過');
-            return;
-          }
-          localStorage.removeItem('lineUserId');
-          localStorage.removeItem(profileSyncedKey);
-        }
+        clearAuth();
+        // 移除舊版只保存 userId 的登入標記。
+        localStorage.removeItem('lineProfileSynced');
 
         // 從後端取得 LIFF_ID
         showLoading('載入設定中...');
@@ -236,32 +219,48 @@
           return;
         }
 
-        // 取得使用者資料
-        loginStage = '取得 LINE 使用者資料';
-        showLoading('取得使用者資料...');
-        const profile = await liff.getProfile();
-        sendLog('已取得 LINE 使用者資料');
-
-        // 驗證白名單
-        loginStage = '驗證白名單';
-        showLoading('驗證白名單...');
-        const data = await requestJSON('/api/validate-line-userId', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          // displayName 用於在紀錄上標示記帳者。
-          body: JSON.stringify({ userId: profile.userId, displayName: profile.displayName || '' })
-        }, isValidationResult);
-        sendLog(`白名單驗證結果: valid=${data.valid}`);
-
-        if (!data.valid) {
-          showError('您的 LINE 帳號未被授權使用此服務');
+        // 取得 LINE 簽發的 ID token，交給後端向 LINE 驗證並換取登入憑證。
+        loginStage = '取得 LINE 身分憑證';
+        const idToken = liff.getIDToken();
+        if (!idToken) {
+          showError('無法取得 LINE 身分憑證，請管理者確認 LIFF 應用程式已開啟 openid 權限');
           return;
         }
 
-        // 驗證通過，存 userId 並跳轉
+        loginStage = '後端驗證身分';
+        showLoading('驗證身分...');
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken })
+        });
+        let data = null;
+        try { data = await res.json(); } catch {}
+        sendLog(`後端身分驗證結果: HTTP ${res.status}`);
+
+        if (res.status === 401 && data && data.code === 'id_token_invalid') {
+          // 外部瀏覽器保留的 LINE 登入可能已過期，登出後重新登入一次取得新的 ID token。
+          const lastAttempt = Number(sessionStorage.getItem(loginAttemptKey));
+          const recentlyAttempted = lastAttempt > 0 && Date.now() - lastAttempt < 120000;
+          if (recentlyAttempted || liff.isInClient()) {
+            showError('LINE 身分憑證驗證失敗，請關閉此頁後重新開啟。');
+            return;
+          }
+          liff.logout();
+          startLogin();
+          return;
+        }
+        if (res.status === 403) {
+          showError('您的 LINE 帳號未被授權使用此服務');
+          return;
+        }
+        if (!res.ok || !isLoginResult(data)) {
+          throw new Error(`登入驗證失敗，HTTP ${res.status}`);
+        }
+
+        // 驗證通過，保存登入憑證並跳轉
         loginStage = '儲存登入狀態';
-        localStorage.setItem('lineUserId', profile.userId);
-        localStorage.setItem(profileSyncedKey, '1');
+        saveAuth(data.token, data.expiresAt, data.userId);
         returnToOriginalPage('驗證通過');
 
       } catch (err) {

@@ -4,20 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>記帳工具</title>
-  <script src="/errorLogging.js"></script>
+  <script src="/errorLogging.js?v=20261212-auth"></script>
   <script>
-    const loginURL = '/liffLogin.html?returnTo=' + encodeURIComponent(
-      window.location.pathname + window.location.search + window.location.hash
-    );
-    try {
-      // 尚未同步 LINE 顯示名稱的舊登入狀態，也需重新登入一次補上名稱。
-      if (!localStorage.getItem('lineUserId') || !localStorage.getItem('lineProfileSynced')) {
-        window.location.replace(loginURL);
-      }
-    } catch (error) {
-      logError('讀取登入狀態失敗', error);
-      window.location.replace(loginURL);
-    }
+    // 沒有後端簽發的有效登入憑證時前往登入頁（舊版只存 lineUserId 的狀態也需重新登入）。
+    requireLogin();
   </script>
 </head>
 <body>
